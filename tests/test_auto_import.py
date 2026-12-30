@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1170,6 +1170,38 @@ class LocalMockChromiumTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_mailbox_viewer_link_reads_inbox_api(self):
+        link = "https://mail.example.test/demo1@mail.example.test_read_mailbox_otp"
+        creds, errs = parse_import_lines(f"demo1@mail.example.test|{link}")
+        self.assertEqual(errs, [])
+        self.assertEqual(creds[0].otp_url, link)
+        self.assertTrue(creds[0].has_email_otp)
+
+        api = "https://mail.example.test/public/messages?email=demo1%40mail.example.test&limit=20"
+        self.assertEqual(_resolve_otp_api_url(link), api)
+        self.assertEqual(_resolve_otp_api_url(link.replace("/demo1@", "/demo1%40")), api)
+
+        old = {"id": "m1", "otp": "111111", "subject": "Your code", "received_at": 100}
+        new = {"id": "m2", "otp": "222222", "subject": "Your code", "received_at": 200}
+        news = {"id": "m3", "otp": None, "subject": "Welcome", "received_at": 300}
+        # Same digits in a new mail must still count as a new code.
+        repeat = {"id": "m4", "otp": "222222", "subject": "Your code", "received_at": 400}
+
+        def poll(messages, seen):
+            resp = MagicMock()
+            resp.headers = {"content-type": "application/json; charset=utf-8"}
+            resp.text = json.dumps({"ok": True, "messages": messages})
+            with patch("muse2api.auto_import._assert_public_otp_host"), \
+                 patch("muse2api.auto_import.requests.Session.get", return_value=resp) as mock_get:
+                result = poll_otp_url_once(link, seen)
+            self.assertEqual(mock_get.call_args.args[0], api)
+            return result
+
+        self.assertEqual(poll([], set()), (None, None))
+        self.assertEqual(poll([news, old, new], set()), ("222222", "url:222222:m2"))
+        self.assertEqual(poll([news, new, old], {"url:222222:m2"}), (None, None))
+        self.assertEqual(poll([repeat, new], {"url:222222:m2"}), ("222222", "url:222222:m4"))
 
     def test_otp_url_format_polling_ssrf_and_credential_storage(self):
         good_url = "https://otp.example.test/read?email=demo.otp%40example.test&key=SecretOtpKey123"

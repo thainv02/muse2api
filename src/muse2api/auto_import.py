@@ -24,7 +24,7 @@ import socket
 import struct
 import time
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlencode, urlparse, urlunparse
 import uuid
 
 import requests
@@ -238,6 +238,7 @@ _RE_EMAIL_ADDR = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 _RE_TS_BOUNDARY = re.compile(r"m=\+\d+\.\d+")
 _RE_TS_PARAM = re.compile(r"\bt=\d+\b")
 _RE_OTP6 = re.compile(r"(?<!#)(?<!\d)(\d{6})(?!\d)")
+_RE_MAILBOX_OTP_PATH = re.compile(r"/([^/]+@[^/]+|[^/]+%40[^/]+)_read_mailbox_otp/?", re.IGNORECASE)
 _MUSE_MAIL_HINTS = ("muse", "meta", "hatch", "code", "verif", "security", "login", "sign in", "xác minh")
 
 
@@ -398,7 +399,29 @@ def _resolve_otp_api_url(otp_url: str) -> str:
     # otp.haiproxy.top viewer page (/read?email=...&key=...) is backed by JSON endpoint /otp?...
     if parsed.path.rstrip("/") == "/read":
         return urlunparse(parsed._replace(path="/otp"))
+    # Mailluna viewer page (/<email>_read_mailbox_otp) loads its inbox from /public/messages.
+    m = _RE_MAILBOX_OTP_PATH.fullmatch(parsed.path)
+    if m:
+        query = urlencode({"email": unquote(m.group(1)).lower(), "limit": 20})
+        return urlunparse(parsed._replace(path="/public/messages", params="", query=query, fragment=""))
     return otp_url
+
+
+def _latest_otp_from_messages(messages: list[Any]) -> tuple[str | None, str | None]:
+    """Pick the newest message carrying a 6-digit code from an inbox listing."""
+    def received(item: dict[str, Any]) -> float:
+        try:
+            return float(item.get("received_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    items = sorted((m for m in messages if isinstance(m, dict)), key=received, reverse=True)
+    for item in items:
+        for key in ("otp", "subject"):
+            code = extract_email_otp(str(item.get(key) or ""))
+            if code:
+                return code, f"url:{code}:{item.get('id') or item.get('received_at') or ''}"
+    return None, None
 
 
 def _assert_public_otp_host(url: str) -> None:
@@ -442,6 +465,8 @@ def fetch_otp_url_latest(otp_url: str, *, timeout: float = 10.0) -> tuple[str | 
             data = json.loads(body_text)
         except ValueError:
             data = None
+        if isinstance(data, dict) and isinstance(data.get("messages"), list):
+            return _latest_otp_from_messages(data["messages"])
         if isinstance(data, dict):
             marker = str(
                 data.get("receivedAt")
