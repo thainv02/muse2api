@@ -498,6 +498,7 @@ def run_checks(
         ("node:test_vi_localization.mjs", ["node", "tests/test_vi_localization.mjs"], ROOT, None),
         ("node:test_admin_api_error_messages.mjs", ["node", "tests/test_admin_api_error_messages.mjs"], ROOT, None),
         ("node:test_studio_poll.mjs", ["node", "tests/test_studio_poll.mjs"], ROOT, None),
+        ("node:test_bulk_reset_vm.mjs", ["node", "tests/test_bulk_reset_vm.mjs"], ROOT, None),
     ]
     workers = min(4, max(2, os.cpu_count() or 2))
     print(f"[release] Running {len(tasks)} QA checks across {workers} workers...", flush=True)

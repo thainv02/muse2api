@@ -49,6 +49,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { runBulkResetVm } from "@/lib/bulkResetVm"
 import type { ApiFn } from "@/lib/api"
 import { isDesktopApp, openDesktopUrl } from "@/lib/desktop"
 import { fmtAgo, translateServerMessage, type TextKey } from "@/lib/i18n"
@@ -620,6 +621,58 @@ export function PoolTab({
     } finally {
       setResetVmBusyId(null)
     }
+  }
+
+  const handleBulkResetVm = async (targets: Account[]) => {
+    if (!targets.length || bulkBusy) return
+    setBulkBusy(true)
+    const toastId = toast.loading(tr("bulk_reset_progress", { i: 1, total: targets.length, name: targets[0].label }))
+    try {
+      const res = await runBulkResetVm(
+        targets,
+        (id) => api(`/admin/accounts/${encodeURIComponent(id)}/reset-vm`, { method: "POST", body: {} }),
+        (i, t) =>
+          toast.loading(tr("bulk_reset_progress", { i: i + 1, total: targets.length, name: t.label }), { id: toastId })
+      )
+      const lines = res.failed.slice(0, 5).map((f) => `${f.label}: ${translateServerMessage(f.error, lang)}`)
+      if (res.failed.length > 5) lines.push(`(+${res.failed.length - 5})`)
+      if (res.notRun > 0) lines.push(tr("bulk_reset_stopped", { n: res.notRun }))
+      const summary = tr("bulk_reset_done", { ok: res.ok, total: targets.length })
+      if (lines.length) {
+        toast.error(summary, {
+          id: toastId,
+          description: <div className="whitespace-pre-line">{lines.join("\n")}</div>,
+          duration: 20000,
+        })
+      } else {
+        toast.success(summary, { id: toastId })
+      }
+      await onRefresh()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const confirmBulkResetVm = () => {
+    const targets = selectedAccounts.filter((a) => a.proxy?.server)
+    const skipped = selectedAccounts.length - targets.length
+    if (!targets.length) {
+      toast.error(tr("bulk_reset_no_proxy"))
+      return
+    }
+    onConfirm({
+      title: tr("btn_reset_vm"),
+      message:
+        tr("confirm_bulk_reset_vm", { n: targets.length }) +
+        (skipped > 0 ? ` ${tr("bulk_reset_skipped", { n: skipped })}` : ""),
+      confirmLabel: tr("btn_reset_vm"),
+      cancelLabel: tr("btn_cancel"),
+      destructive: true,
+      // Not awaited: progress is reported via toast so the dialog closes immediately.
+      onConfirm: () => {
+        void handleBulkResetVm(targets)
+      },
+    })
   }
 
   const renderExpiry = (a: Account) => {
@@ -1229,6 +1282,16 @@ export function PoolTab({
               )}
               <Button
                 type="button"
+                variant="outline"
+                size="xs"
+                disabled={bulkBusy || resetVmBusyId !== null}
+                onClick={confirmBulkResetVm}
+              >
+                <RefreshCw className="size-3" />
+                {tr("btn_reset_vm")}
+              </Button>
+              <Button
+                type="button"
                 variant="destructive"
                 size="xs"
                 disabled={bulkBusy}
@@ -1594,7 +1657,7 @@ export function PoolTab({
                               <span>{tr("btn_update_cookie")}</span>
                             </DropdownMenuItem>
                             <DropdownMenuItem
-                              disabled={resetVmBusyId === a.id}
+                              disabled={bulkBusy || resetVmBusyId === a.id}
                               onSelect={() =>
                                 onConfirm({
                                   title: tr("btn_reset_vm"),
