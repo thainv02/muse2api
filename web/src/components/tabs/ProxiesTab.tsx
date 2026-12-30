@@ -11,6 +11,7 @@ import {
   Power,
   PowerOff,
   RefreshCw,
+  Scale,
   Search,
   Shield,
   ShieldCheck,
@@ -321,6 +322,29 @@ export function ProxiesTab({
     }
   }
 
+  const handleRebalance = async () => {
+    setAssigning(true)
+    try {
+      const r = await api<ProxyPoolResponse>("/admin/proxies/rebalance", { method: "POST" })
+      onApplied(r)
+      await onRefreshPool()
+      const moved = r.moved_count || 0
+      const assigned = r.assigned_count || 0
+      const rem = r.remaining_unassigned || 0
+      if (rem > 0) {
+        toast.warning(tr("toast_rebalance_partial", { moved, assigned, rem }))
+      } else if (moved + assigned === 0) {
+        toast.success(tr("toast_rebalance_none"))
+      } else {
+        toast.success(tr("toast_rebalance_done", { moved, assigned }))
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Error")
+    } finally {
+      setAssigning(false)
+    }
+  }
+
   const runBatchAction = async (action: "test" | "enable" | "disable" | "delete") => {
     const ids = Array.from(selectedIds)
     if (!ids.length || bulkBusy) return
@@ -550,6 +574,26 @@ export function ProxiesTab({
             >
               <Link2 className="size-3.5" />
               {tr("btn_auto_assign")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={assigning}
+              onClick={() =>
+                onConfirm({
+                  title: tr("btn_rebalance"),
+                  message: tr("confirm_rebalance", { n: maxAccountsPerProxy }),
+                  confirmLabel: tr("btn_rebalance"),
+                  cancelLabel: tr("btn_cancel"),
+                  onConfirm: handleRebalance,
+                })
+              }
+              title={tr("btn_rebalance_hint")}
+              data-testid="btn-rebalance"
+            >
+              <Scale className="size-3.5" />
+              {tr("btn_rebalance")}
             </Button>
             <Button type="button" variant="ghost" size="icon" onClick={() => void onRefresh()} title={tr("btn_refresh")}>
               <RefreshCw className="size-3.5" />

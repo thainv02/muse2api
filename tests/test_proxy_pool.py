@@ -191,6 +191,54 @@ class ProxyPoolManagerTests(unittest.TestCase):
         self.assertEqual(fake_store.accounts[2]["proxy"]["server"], "socks5://10.0.0.3:1080")
         self.assertEqual(fake_store.accounts[1]["proxy"]["server"], "http://existing:8080")
 
+    def _rebalance_fixture(self, n_proxies, counts, limit=30):
+        self.mgr.add_batch_text("".join(f"p{i}|http://u:pw@10.0.1.{i}:8080\n" for i in range(n_proxies)))
+        for e in self.mgr.entries:
+            e["status"] = {"ok": True, "country": "US", "latency_ms": 50}
+        self.mgr.set_max_accounts_per_proxy(limit)
+        accounts = []
+        for i, c in enumerate(counts):
+            for _ in range(c):
+                accounts.append({"id": f"a{len(accounts)}", "enabled": True, "ok": True,
+                                 "proxy": {"server": f"http://10.0.1.{i}:8080"}})
+        st = MagicMock()
+        st.accounts = accounts
+        by_id = {a["id"]: a for a in accounts}
+        st.bulk_update_accounts.side_effect = lambda ups: [by_id[aid].update(kw) for aid, kw in ups]
+
+        def loads():
+            return [sum(a["proxy"].get("server") == f"http://10.0.1.{i}:8080" for a in accounts)
+                    for i in range(n_proxies)]
+
+        return st, accounts, loads
+
+    def test_rebalance_moves_minimum_accounts_and_keeps_credentials(self):
+        st, accounts, loads = self._rebalance_fixture(3, [29, 28])
+        out = self.mgr.rebalance(st)
+        self.assertEqual(loads(), [19, 19, 19])
+        self.assertEqual(out["moved_count"], 19)
+        moved = next(a for a in accounts if a["proxy"]["server"] == "http://10.0.1.2:8080")
+        self.assertEqual((moved["proxy"]["username"], moved["proxy"]["password"]), ("u", "pw"))
+        self.assertIsNone(moved["ok"])
+        self.assertNotIn("password", json.dumps(out))
+        # Already balanced: nothing changes IP.
+        self.assertEqual(self.mgr.rebalance(st)["moved_count"], 0)
+
+    def test_rebalance_respects_cap_busy_disabled_blocked_and_bad_proxies(self):
+        st, accounts, loads = self._rebalance_fixture(4, [10, 0, 0, 0], limit=2)
+        self.mgr.entries[2]["enabled"] = False
+        self.mgr.entries[3]["status"] = {"ok": True, "country": "VN"}
+        accounts[9]["enabled"] = False
+        accounts[7].update(ok=False, block_reason="banned")
+        accounts.append({"id": "custom", "enabled": True, "proxy": {"server": "http://elsewhere:1"}})
+        self.mgr.rebalance(st, exclude_account_ids={"a8"})
+        self.assertEqual(loads(), [8, 2, 0, 0])
+        for i in (8, 9):
+            self.assertEqual(accounts[i]["proxy"]["server"], "http://10.0.1.0:8080")
+        self.assertEqual(accounts[7]["proxy"]["server"], "http://10.0.1.1:8080")
+        self.assertIs(accounts[7]["ok"], False)
+        self.assertEqual(accounts[-1]["proxy"]["server"], "http://elsewhere:1")
+
     def test_wireguard_test_entry_auto_restarts_on_probe_failure(self):
         with patch.object(self.mgr, "start_entry"):
             entry = self.mgr.add_wireguard(_sample_wg_conf(_make_key(25)), name="wg-heal")
@@ -828,6 +876,12 @@ class ProxyPoolRouteTests(unittest.TestCase):
             self.assertEqual(r_assign.status_code, 200)
             self.assertEqual(r_assign.json()["assigned_count"], 1)
             self.assertEqual(app.store.accounts[0]["proxy"]["server"], "http://198.51.100.10:3128")
+
+            # Single proxy: rebalance is a no-op
+            r_reb = await self.client.post("/admin/proxies/rebalance")
+            self.assertEqual(r_reb.status_code, 200)
+            self.assertEqual(r_reb.json()["moved_count"], 0)
+            self.assertIn("proxies", r_reb.json())
 
         asyncio.run(_run())
 

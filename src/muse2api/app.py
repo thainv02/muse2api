@@ -10044,6 +10044,20 @@ def auto_assign_pool_proxies(req: ProxyPoolAutoAssignRequest = Body(default_fact
     return {"ok": True, **res, "restored_accounts": restored, **_proxies_payload()}
 
 
+@app.post("/admin/proxies/rebalance")
+def rebalance_pool_proxies(_=Depends(auth)):
+    """Assign unbound accounts, then even out load across healthy proxies with the fewest IP changes."""
+    with ACCOUNT_POOL.cond:
+        busy = ACCOUNT_POOL.busy_accounts
+        assigned = proxy_pool.auto_assign(store, exclude_account_ids=busy)
+        res = proxy_pool.rebalance(store, exclude_account_ids=busy)
+        for item in assigned["assigned"] + res["moved"]:
+            engine._last_http_renew.pop(item["account_id"], None)
+            invalidate_token_cache(item["account_id"])
+    restored = _restore_proxy_auto_disabled_accounts()
+    return {"ok": True, **assigned, **res, "restored_accounts": restored, **_proxies_payload()}
+
+
 @app.patch("/admin/proxies/{pid}")
 async def patch_pool_proxy(pid: str, req: ProxyPoolPatchRequest, _=Depends(auth)):
     def _run():

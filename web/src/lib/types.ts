@@ -292,6 +292,7 @@ export interface ProxyPoolResponse {
     wireguard?: number
     bound_accounts?: number
   }
+  moved_count?: number
   added_count?: number
   ok_count?: number
   tested_count?: number

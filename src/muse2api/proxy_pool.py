@@ -1504,6 +1504,76 @@ class ProxyPoolManager:
             "config": cfg,
         }
 
+    def rebalance(self, store, exclude_account_ids: set[str] | None = None) -> dict:
+        """Even out accounts across healthy pool proxies while moving as few accounts as possible.
+
+        Accounts that are disabled, excluded (busy), or bound to a proxy outside the healthy pool stay put
+        but still count toward their proxy's load.
+        """
+        cap = max(1, self.max_accounts_per_proxy)
+        excluded_ids = set(exclude_account_ids or ())
+
+        # server -> (entry, config, preference); a lower preference wins ties between equally loaded proxies.
+        targets: dict[str, tuple[dict, dict, tuple]] = {}
+        with self._lock:
+            for e in self.entries:
+                if not is_proxy_quality_eligible(e):
+                    continue
+                cfg = self.resolve_proxy_config(e["id"])
+                srv = str((cfg or {}).get("server") or "").strip()
+                if not srv or srv in targets:
+                    continue
+                st = e.get("status") or {}
+                healthy = st.get("ok") is True
+                targets[srv] = (e, cfg, (0 if healthy else 1, -(score_proxy_status(st)[0] if healthy else 0)))
+
+        load = dict.fromkeys(targets, 0)
+        movable: dict[str, list[dict]] = {srv: [] for srv in targets}
+        for a in list(store.accounts):
+            srv = str((a.get("proxy") or {}).get("server") or "").strip()
+            if srv not in load:
+                continue
+            load[srv] += 1
+            if a.get("enabled", True) and a.get("id") not in excluded_ids:
+                movable[srv].append(a)
+
+        moved: list[dict] = []
+        updates: list[tuple[str, dict]] = []
+        while True:
+            sources = [s for s in targets if movable[s]]
+            dests = [s for s in targets if load[s] < cap]
+            if not sources or not dests:
+                break
+            src = max(sources, key=lambda s: load[s])
+            dst = min(dests, key=lambda s: (load[s], targets[s][2]))
+            if load[src] - load[dst] <= 1:
+                break
+            acc = movable[src].pop()
+            load[src] -= 1
+            load[dst] += 1
+            entry, cfg, _pref = targets[dst]
+            fields: dict = {
+                "proxy": dict(cfg),
+                "synced_at": 0,
+                "last_keepalive": 0,
+                "checked_at": 0,
+                "proxy_status": {},
+            }
+            # A new IP does not lift account-level blocks (banned, checkpoint), so keep those marked as failed.
+            if not acc.get("block_reason"):
+                fields["ok"] = None
+            updates.append((acc["id"], fields))
+            moved.append({
+                "account_id": acc["id"],
+                "account_label": acc.get("label") or acc["id"],
+                "proxy_id": entry["id"],
+                "proxy_name": entry.get("name") or entry.get("server") or "",
+                "server": dst,
+            })
+        if updates:
+            store.bulk_update_accounts(updates)
+        return {"moved": moved, "moved_count": len(moved)}
+
     def auto_assign(self, store, only_unassigned: bool = True,
                     allow_sharing: bool = True,
                     max_per_proxy: int | None = None,
